@@ -173,18 +173,20 @@ runs:
         EXECUTABLES: ${{ steps.target.outputs.executables }}
       run: |
         set -euo pipefail
+        # jq writes CRLF on Windows; strip it from every value bash reads.
+        json() { jq "$@" | tr -d '\r'; }
         while IFS= read -r executable; do
           locked=()
-          if [[ "$(jq -r '.locked' <<< "$executable")" == "true" ]]; then locked=(--locked); fi
+          if [[ "$(json -r '.locked' <<< "$executable")" == "true" ]]; then locked=(--locked); fi
           rustup run "${{ steps.target.outputs.toolchain }}" cargo build \
             --release \
             "${locked[@]}" \
-            --manifest-path "$(jq -r '.crate' <<< "$executable")" \
-            --package "$(jq -r '.cargo_package' <<< "$executable")" \
-            --bin "$(jq -r '.bin' <<< "$executable")" \
+            --manifest-path "$(json -r '.crate' <<< "$executable")" \
+            --package "$(json -r '.cargo_package' <<< "$executable")" \
+            --bin "$(json -r '.bin' <<< "$executable")" \
             --target "${{ steps.target.outputs.triple }}" \
             --target-dir ".dart_tool/native-assets/${{ steps.target.outputs.package }}"
-        done < <(jq -c '.[]' <<< "$EXECUTABLES")
+        done < <(json -c '.[]' <<< "$EXECUTABLES")
 
     - name: Stage native artifacts
       shell: bash
@@ -206,9 +208,10 @@ runs:
         if [[ "${{ steps.target.outputs.build_library }}" != "false" ]]; then
           stage "${{ steps.target.outputs.source }}" "${{ steps.target.outputs.artifact }}"
         fi
+        # jq writes CRLF on Windows, which would end up in the artifact name.
         while IFS=$'\t' read -r source artifact; do
           stage "$source" "$artifact"
-        done < <(jq -r '.[] | [.source, .artifact] | @tsv' <<< "$EXECUTABLES")
+        done < <(jq -r '.[] | [.source, .artifact] | @tsv' <<< "$EXECUTABLES" | tr -d '\r')
 
     - name: Upload native release artifacts
       shell: bash
