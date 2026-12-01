@@ -109,10 +109,17 @@ Optional package fields are:
 - `prepare_script`: repository-relative Bash script for package-specific native
   preparation. It receives `NATIVE_PACKAGE`, `NATIVE_TARGET_OS`,
   `NATIVE_TARGET_ARCH`, and `NATIVE_TARGET_TRIPLE`.
+- `executables`: programs released next to the library, for example a helper
+  process an app bundles. Each entry has a `name` and a repository-relative
+  Cargo `crate` manifest, which may come from `prepare_script`, and optionally
+  `cargo_package` and `bin` (both default to `name`) and `locked`. They are
+  built for every target with the package's toolchain.
 
 Native releases use `<package>-native-v<cargo-version>` tags. Artifacts use
-`<package>-<cargo-version>-<os>-<arch>-<library>` names and include a matching
-`.sha256` file. If native inputs changed after the current native release tag,
+`<package>-<cargo-version>-<os>-<arch>-<library>` names, executables
+`<package>-<cargo-version>-<os>-<arch>-<name>` (with `.exe` on Windows), and
+each has a matching `.sha256` file. A release that already has some of a
+target's files builds and uploads only the missing ones. If native inputs changed after the current native release tag,
 the workflow fails and requires a Cargo version bump instead of silently
 reusing stale binaries.
 

@@ -40,7 +40,14 @@ jq -e '
   all(.packages[];
     (.crate | type == "string") and
     (.native_inputs | type == "array") and
-    (.native_inputs | length > 0)
+    (.native_inputs | length > 0) and
+    ((.executables // []) | type == "array" and all(.[];
+      (.name | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+      (.crate | type == "string") and
+      ((.cargo_package // "") | type == "string") and
+      ((.bin // "") | type == "string") and
+      ((.locked // false) | type == "boolean")
+    ))
   )
 ' "$config_path" >/dev/null || {
   echo "::error::Invalid native asset manifest: $config_path"
@@ -222,6 +229,15 @@ while IFS= read -r package; do
     echo "::error::prepare_script for $package must be an existing repository-relative path."
     exit 1
   fi
+  # Executables may be built from sources the prepare script fetches, so their
+  # manifests are only checked to be repository-relative here.
+  executables="$(jq -c --arg package "$package" '.packages[$package].executables // []' "$config_path")"
+  while IFS= read -r executable_crate; do
+    if [[ "$executable_crate" = /* || "$executable_crate" == *".."* ]]; then
+      echo "::error::Executable crates for $package must be repository-relative paths: $executable_crate"
+      exit 1
+    fi
+  done < <(jq -r '.[].crate' <<< "$executables")
 
   package_missing=false
   for target_name in "${package_targets[@]}"; do
@@ -236,8 +252,40 @@ while IFS= read -r package; do
     esac
 
     artifact="$package-$version-$target_name-$library"
+    build_library=true
     if grep -Fxq "$artifact" <<< "$assets" && grep -Fxq "$artifact.sha256" <<< "$assets"; then
-      echo "Native artifact already exists: $artifact"
+      build_library=false
+    fi
+    executable_suffix=""
+    if [[ "$os" == "windows" ]]; then executable_suffix=".exe"; fi
+    # Only the executables this release is still missing, so published
+    # artifacts are never rebuilt and replaced.
+    target_executables="$(
+      jq -c \
+        --arg package "$package" \
+        --arg version "$version" \
+        --arg target_name "$target_name" \
+        --arg triple "$triple" \
+        --arg suffix "$executable_suffix" \
+        --arg assets "$assets" '
+        ($assets | split("\n")) as $published |
+        map(
+          (.bin // .name) as $bin |
+          ($package + "-" + $version + "-" + $target_name + "-" + .name + $suffix) as $artifact |
+          select(($published | index($artifact)) == null or ($published | index($artifact + ".sha256")) == null) |
+          {
+            name: .name,
+            crate: .crate,
+            cargo_package: (.cargo_package // .name),
+            bin: $bin,
+            locked: (.locked // false),
+            artifact: $artifact,
+            source: (".dart_tool/native-assets/" + $package + "/" + $triple + "/release/" + $bin + $suffix)
+          }
+        )' <<< "$executables"
+    )"
+    if [[ "$build_library" == "false" && "$target_executables" == "[]" ]]; then
+      echo "Native artifacts already exist: $artifact"
       continue
     fi
 
@@ -261,12 +309,15 @@ while IFS= read -r package; do
       --arg release_repository "$release_repository" \
       --argjson linux_packages "$linux_packages" \
       --argjson macos_packages "$macos_packages" \
+      --arg build_library "$build_library" \
+      --argjson executables "$target_executables" \
       '{package:$package, version:$version, toolchain:$toolchain, crate:$crate,
         cargo_package:$cargo_package, os:$os, arch:$arch, triple:$triple,
         runner:$runner, library:$library, artifact:$artifact, source:$source,
         prepare_script:$prepare_script, release_owner:$release_owner,
         release_repository:$release_repository, linux_packages:$linux_packages,
-        macos_packages:$macos_packages}' >> "$targets_file"
+        macos_packages:$macos_packages, build_library:$build_library,
+        executables:$executables}' >> "$targets_file"
   done
 
   if [[ "$package_missing" == "true" && "$release_exists" == "false" && "$dry_run" == "false" ]]; then

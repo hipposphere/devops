@@ -1,5 +1,5 @@
 name: Build Dart native asset
-description: Build one resolved Rust native target and upload it to its GitHub release.
+description: Build one resolved Rust native target, with its executables, and upload them to its GitHub release.
 
 inputs:
   target:
@@ -36,6 +36,12 @@ runs:
         done < <(jq -r 'to_entries[] | select(.value | type == "string") | [.key, .value] | @tsv' <<< "$NATIVE_TARGET")
         echo "linux_packages=$(jq -c '.linux_packages // []' <<< "$NATIVE_TARGET")" >> "$GITHUB_OUTPUT"
         echo "macos_packages=$(jq -c '.macos_packages // []' <<< "$NATIVE_TARGET")" >> "$GITHUB_OUTPUT"
+        jq -e '(.executables // []) | type == "array" and all(.[];
+          (.crate | type == "string") and (.cargo_package | type == "string") and
+          (.bin | type == "string") and (.locked | type == "boolean") and
+          (.artifact | type == "string") and (.source | type == "string"))' \
+          <<< "$NATIVE_TARGET" >/dev/null
+        echo "executables=$(jq -c '.executables // []' <<< "$NATIVE_TARGET")" >> "$GITHUB_OUTPUT"
 
     - name: Install Rust toolchain
       shell: bash
@@ -149,6 +155,7 @@ runs:
       run: bash "${{ steps.target.outputs.prepare_script }}"
 
     - name: Build native library
+      if: ${{ steps.target.outputs.build_library != 'false' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -159,22 +166,51 @@ runs:
           --target "${{ steps.target.outputs.triple }}" \
           --target-dir ".dart_tool/native-assets/${{ steps.target.outputs.package }}"
 
-    - name: Stage native artifact
+    - name: Build native executables
+      if: ${{ steps.target.outputs.executables != '[]' }}
       shell: bash
+      env:
+        EXECUTABLES: ${{ steps.target.outputs.executables }}
       run: |
         set -euo pipefail
-        source="${{ steps.target.outputs.source }}"
-        artifact="${{ steps.target.outputs.artifact }}"
-        test -f "$source"
-        mkdir -p artifacts
-        cp "$source" "artifacts/$artifact"
-        if command -v shasum >/dev/null 2>&1; then
-          (cd artifacts && shasum -a 256 "$artifact" > "$artifact.sha256")
-        else
-          (cd artifacts && sha256sum "$artifact" > "$artifact.sha256")
-        fi
+        while IFS= read -r executable; do
+          locked=()
+          if [[ "$(jq -r '.locked' <<< "$executable")" == "true" ]]; then locked=(--locked); fi
+          rustup run "${{ steps.target.outputs.toolchain }}" cargo build \
+            --release \
+            "${locked[@]}" \
+            --manifest-path "$(jq -r '.crate' <<< "$executable")" \
+            --package "$(jq -r '.cargo_package' <<< "$executable")" \
+            --bin "$(jq -r '.bin' <<< "$executable")" \
+            --target "${{ steps.target.outputs.triple }}" \
+            --target-dir ".dart_tool/native-assets/${{ steps.target.outputs.package }}"
+        done < <(jq -c '.[]' <<< "$EXECUTABLES")
 
-    - name: Upload native release artifact
+    - name: Stage native artifacts
+      shell: bash
+      env:
+        EXECUTABLES: ${{ steps.target.outputs.executables }}
+      run: |
+        set -euo pipefail
+        mkdir -p artifacts
+        stage() {
+          local source="$1" artifact="$2"
+          test -f "$source"
+          cp "$source" "artifacts/$artifact"
+          if command -v shasum >/dev/null 2>&1; then
+            (cd artifacts && shasum -a 256 "$artifact" > "$artifact.sha256")
+          else
+            (cd artifacts && sha256sum "$artifact" > "$artifact.sha256")
+          fi
+        }
+        if [[ "${{ steps.target.outputs.build_library }}" != "false" ]]; then
+          stage "${{ steps.target.outputs.source }}" "${{ steps.target.outputs.artifact }}"
+        fi
+        while IFS=$'\t' read -r source artifact; do
+          stage "$source" "$artifact"
+        done < <(jq -r '.[] | [.source, .artifact] | @tsv' <<< "$EXECUTABLES")
+
+    - name: Upload native release artifacts
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -182,10 +218,9 @@ runs:
         set -euo pipefail
         package="${{ steps.target.outputs.package }}"
         version="${{ steps.target.outputs.version }}"
-        artifact="${{ steps.target.outputs.artifact }}"
         tag="$package-native-v$version"
         repository="${{ steps.target.outputs.release_owner }}/${{ steps.target.outputs.release_repository }}"
-        files=("artifacts/$artifact" "artifacts/$artifact.sha256")
+        files=(artifacts/*)
 
         for attempt in 1 2 3 4 5; do
           if gh release upload "$tag" --repo "$repository" "${files[@]}" --clobber; then
