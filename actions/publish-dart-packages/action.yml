@@ -102,7 +102,9 @@ runs:
             echo "::error::A Pub token for $registry is required for publication."
             exit 1
           fi
-          dart pub token add "$registry" --env-var "$var"
+          # Read from stdin so the token is stored in the isolated pub cache
+          # and later pub commands need no environment variable.
+          printf '%s\n' "${!var}" | dart pub token add "$registry"
         }
         add_token "$PRIMARY_REGISTRY" PRIMARY_TOKEN
         if [[ -n "$SECONDARY_REGISTRY" ]]; then
