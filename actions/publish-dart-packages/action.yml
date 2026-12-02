@@ -1,0 +1,168 @@
+name: Publish Dart packages
+description: Set up Dart or Flutter, authenticate against one or two Pub registries, validate a Melos workspace and publish its packages in dependency order. Run it as a step after checkout so the calling job keeps its own runner, caches and extra steps.
+
+inputs:
+  pub_registry:
+    description: Pub registry URL used for authentication.
+    required: true
+  pub_credentials:
+    description: Pub token for pub_registry. Required unless dry_run is true.
+    required: false
+    default: ""
+  secondary_pub_registry:
+    description: Optional second registry, for workspaces whose packages depend on packages hosted elsewhere.
+    required: false
+    default: ""
+  secondary_pub_credentials:
+    description: Pub token for secondary_pub_registry.
+    required: false
+    default: ""
+  dart_version:
+    description: Dart SDK version for dart-lang/setup-dart. Ignored when flutter_version is set.
+    required: false
+    default: "3.14.0"
+  flutter_version:
+    description: Flutter SDK version. When set, Flutter replaces Dart and resolves the workspace.
+    required: false
+    default: ""
+  flutter_channel:
+    description: Flutter channel of flutter_version.
+    required: false
+    default: stable
+  enforce_lockfile:
+    description: Resolve dependencies with --enforce-lockfile.
+    required: false
+    default: "false"
+  validation_script:
+    description: Melos script run before publishing. Empty skips validation.
+    required: false
+    default: ci
+  package_scope:
+    description: Optional exact Melos package name to publish.
+    required: false
+    default: ""
+  dry_run:
+    description: Validate and dry-run the publication without publishing.
+    required: false
+    default: "false"
+  no_published:
+    description: Pass --no-published to skip versions already on the registry.
+    required: false
+    default: "true"
+  include_dependencies:
+    description: Pass --include-dependencies together with package_scope.
+    required: false
+    default: "false"
+  ignore_warnings:
+    description: Pass --ignore-warnings to pub publish.
+    required: false
+    default: "false"
+  skip_validation:
+    description: Pass --skip-validation to melos publish (pub's own dry-run validation).
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Dart
+      if: ${{ inputs.flutter_version == '' }}
+      uses: dart-lang/setup-dart@v1
+      with:
+        sdk: ${{ inputs.dart_version }}
+
+    - name: Set up Flutter
+      if: ${{ inputs.flutter_version != '' }}
+      uses: subosito/flutter-action@v2
+      with:
+        channel: ${{ inputs.flutter_channel }}
+        flutter-version: ${{ inputs.flutter_version }}
+        cache: true
+
+    - name: Configure Pub credentials
+      shell: bash
+      env:
+        PRIMARY_REGISTRY: ${{ inputs.pub_registry }}
+        PRIMARY_TOKEN: ${{ inputs.pub_credentials }}
+        SECONDARY_REGISTRY: ${{ inputs.secondary_pub_registry }}
+        SECONDARY_TOKEN: ${{ inputs.secondary_pub_credentials }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        # Keep tokens out of the runner's default pub cache.
+        echo "PUB_CACHE=$RUNNER_TEMP/publish-pub-cache" >> "$GITHUB_ENV"
+        export PUB_CACHE="$RUNNER_TEMP/publish-pub-cache"
+        add_token() {
+          local registry=$1 var=$2
+          if [[ -z "${!var:-}" ]]; then
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "No token for $registry; continuing the dry run without credentials."
+              return
+            fi
+            echo "::error::A Pub token for $registry is required for publication."
+            exit 1
+          fi
+          # Read from stdin so the token is stored in the isolated pub cache
+          # and later pub commands need no environment variable.
+          printf '%s\n' "${!var}" | dart pub token add "$registry"
+        }
+        add_token "$PRIMARY_REGISTRY" PRIMARY_TOKEN
+        if [[ -n "$SECONDARY_REGISTRY" ]]; then
+          add_token "$SECONDARY_REGISTRY" SECONDARY_TOKEN
+        fi
+
+    - name: Resolve workspace
+      shell: bash
+      env:
+        FLUTTER_VERSION: ${{ inputs.flutter_version }}
+        ENFORCE_LOCKFILE: ${{ inputs.enforce_lockfile }}
+      run: |
+        set -euo pipefail
+        tool=dart
+        if [[ -n "$FLUTTER_VERSION" ]]; then tool=flutter; fi
+        args=()
+        if [[ "$ENFORCE_LOCKFILE" == "true" ]]; then args+=(--enforce-lockfile); fi
+        "$tool" pub get "${args[@]}"
+
+    - name: Validate workspace
+      if: ${{ inputs.validation_script != '' }}
+      shell: bash
+      env:
+        VALIDATION_SCRIPT: ${{ inputs.validation_script }}
+      run: dart run melos run "$VALIDATION_SCRIPT"
+
+    - name: Publish packages
+      shell: bash
+      env:
+        PACKAGE_SCOPE: ${{ inputs.package_scope }}
+        DRY_RUN: ${{ inputs.dry_run }}
+        NO_PUBLISHED: ${{ inputs.no_published }}
+        INCLUDE_DEPENDENCIES: ${{ inputs.include_dependencies }}
+        IGNORE_WARNINGS: ${{ inputs.ignore_warnings }}
+        SKIP_VALIDATION: ${{ inputs.skip_validation }}
+        PUB_CACHE_DIR: ${{ runner.temp }}/publish-pub-cache
+      run: |
+        set -euo pipefail
+        export PUB_CACHE="$PUB_CACHE_DIR"
+        args=(--no-private --yes)
+        if [[ "$DRY_RUN" == "true" ]]; then args+=(--dry-run); else args+=(--no-dry-run); fi
+        if [[ "$NO_PUBLISHED" == "true" ]]; then args+=(--no-published); fi
+        if [[ "$SKIP_VALIDATION" == "true" ]]; then args+=(--skip-validation); fi
+        if [[ -n "$PACKAGE_SCOPE" ]]; then
+          args+=(--scope "$PACKAGE_SCOPE")
+          if [[ "$INCLUDE_DEPENDENCIES" == "true" ]]; then args+=(--include-dependencies); fi
+        fi
+        if [[ "$IGNORE_WARNINGS" == "true" ]]; then args+=(--ignore-warnings); fi
+        dart run melos publish "${args[@]}"
+
+    - name: Remove Pub tokens
+      if: ${{ always() }}
+      shell: bash
+      env:
+        PRIMARY_REGISTRY: ${{ inputs.pub_registry }}
+        SECONDARY_REGISTRY: ${{ inputs.secondary_pub_registry }}
+        PUB_CACHE_DIR: ${{ runner.temp }}/publish-pub-cache
+      run: |
+        export PUB_CACHE="$PUB_CACHE_DIR"
+        dart pub token remove "$PRIMARY_REGISTRY" || true
+        if [[ -n "$SECONDARY_REGISTRY" ]]; then dart pub token remove "$SECONDARY_REGISTRY" || true; fi
