@@ -53,6 +53,34 @@ jobs:
 Publication is the default. Set `dry_run: true` explicitly to validate without
 creating releases, building artifacts, or publishing packages.
 
+### Publish step for repositories with their own job
+
+Repositories without native assets keep their own job (runner, caches,
+Docker or capture steps) and add the composite action after checkout. It sets
+up Dart or Flutter, adds one or two Pub tokens, resolves the workspace, runs the
+validation script and runs `melos publish` in dependency order.
+
+```yaml
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: hipposphere/devops/actions/publish-dart-packages@<tested commit>
+        with:
+          pub_registry: https://pub.dicto.org
+          pub_credentials: ${{ secrets.PUB_CREDENTIALS }}
+          flutter_version: 3.50.1
+          package_scope: ${{ inputs.package_scope }}
+          dry_run: ${{ inputs.dry_run }}
+```
+
+Optional inputs: `secondary_pub_registry` / `secondary_pub_credentials`,
+`include_dependencies`, `ignore_warnings`, `skip_validation`, `no_published`,
+`enforce_lockfile` and `validation_script` (empty skips validation).
+
 Use a release tag such as `@v1` for both the reusable workflow reference and
 `devops_ref` once that tag exists. The caller must grant `contents: write`
 because a real release can create native GitHub releases and upload assets.
