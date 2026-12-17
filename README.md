@@ -175,6 +175,11 @@ Useful outputs:
 - `version`: package version from `pubspec.yaml`
 - `version-tag`: tag-safe package version
 
+Set `pub-cache-fallback: "true"` with `setup-flutter: "true"` and
+`pub-get: "true"` to reuse packages from the same Flutter SDK, OS and
+architecture after a lockfile change. Pub still resolves the current lockfiles.
+The default keeps Flutter's exact cache lookup.
+
 `setup-hippo` only generates Docker inputs. The consuming build action owns the
 subsequent `docker buildx build` invocation so it can select platforms, tags,
 caches, and its output mode.

@@ -30,6 +30,10 @@ inputs:
     description: Flutter release channel passed to subosito/flutter-action.
     required: false
     default: stable
+  pub-cache-fallback:
+    description: Restore the latest compatible Flutter Pub cache when lockfiles change.
+    required: false
+    default: "false"
   pub-get:
     description: Run dart pub get or flutter pub get after SDK setup.
     required: false
@@ -98,12 +102,24 @@ runs:
         sdk: ${{ inputs.dart-version }}
 
     - name: Set up Flutter
+      id: flutter
       if: ${{ inputs.setup-flutter == 'true' }}
       uses: subosito/flutter-action@v2
       with:
         channel: ${{ inputs.flutter-channel }}
         flutter-version: ${{ inputs.flutter-version }}
         cache: true
+        pub-cache: ${{ inputs.pub-cache-fallback == 'true' && 'false' || 'true' }}
+
+    # Keep flutter-action's SDK-specific key and path so existing caches remain usable.
+    - name: Cache Flutter Pub dependencies with lockfile fallback
+      if: ${{ inputs.setup-flutter == 'true' && inputs.pub-cache-fallback == 'true' }}
+      uses: actions/cache@v5
+      with:
+        path: ${{ steps.flutter.outputs.PUB-CACHE-PATH }}
+        key: ${{ steps.flutter.outputs.PUB-CACHE-KEY }}-${{ hashFiles('**/pubspec.lock') }}
+        restore-keys: |
+          ${{ steps.flutter.outputs.PUB-CACHE-KEY }}-
 
     - name: Resolve dependencies
       if: ${{ inputs.pub-get == 'true' }}
